@@ -41,6 +41,7 @@ jobs:
   local-inputs:
     if: inputs.export_build_inputs
     uses: ./.github/workflows/export-kernel-cache.yml
+    secrets: inherit
     with:
       cache_key: ${{ inputs.kernel_cache_key }}
       config_dir: ${{ inputs.page_size == '4k' && 'sheng_macos_4k' || 'sheng_macos' }}
