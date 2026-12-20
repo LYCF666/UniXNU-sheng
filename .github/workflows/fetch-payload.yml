@@ -1,0 +1,36 @@
+name: fetch payload
+
+# The macOS lab artifact carries the 17.6 GiB root image, which is far too large to
+# download over a slow link when only the payload and its Data seed changed. This
+# workflow copies those small files out of a finished lab run into their own artifact.
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "macos-lab run id that holds the sheng-macos-27-16k artifact"
+        required: true
+        type: string
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: sheng-macos-27-16k
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Keep the payload files
+        run: |
+          sha256sum payload.img data.dbr kernel.macho package.manifest.json userdata-root.json 2>/dev/null || true
+          rm -f userdata-root.img boot*.img
+          du -sh .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: payload
+          path: |
+            payload.img
+            data.dbr
+            kernel.macho
+            package.manifest.json
+            userdata-root.json
