@@ -22,8 +22,8 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
       - name: Keep the payload files
         run: |
-          sha256sum payload.img data.dbr kernel.macho package.manifest.json userdata-root.json 2>/dev/null || true
-          rm -f userdata-root.img boot*.img
+          sha256sum payload.img data.dbr kernel.macho package.manifest.json userdata-root.json boot*.img 2>/dev/null || true
+          rm -f userdata-root.img
           du -sh .
       - uses: actions/upload-artifact@v4
         with:
@@ -34,3 +34,4 @@ jobs:
             kernel.macho
             package.manifest.json
             userdata-root.json
+            boot*.img
