@@ -85,6 +85,104 @@ static const char d_awdl_rxcfg[] BDE_DC = "AWDL receive-ring test variant";
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_awdl_rxcfg, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED,
             NULL, 0, unixnu_awdl_rxcfg, "I", d_awdl_rxcfg);
 
+// ---- Dual-boot slot switch (kern.unixnu_boot_android) ------------------------------------------------------------
+// The board's firmware image carries no UFS driver (sheng.dsc SHENG_VENDOR_HW = 0), so the UniXNU menu's boot-android action has
+// no block I/O and cannot leave for Android; macOS owns the UFS host instead. This writes the AOSP bootloader control block at
+// misc offset 2048 exactly as Android's bootctl and `fastboot set_active` do, so the platform bootloader starts the other slot
+// on the next reset: writing 1 makes slot a (Android) active, 2 makes slot b (macOS). Reading returns the last result: 0 for a
+// write that succeeded, else the errno of the first step that failed. Every local user may write it, like the board's other
+// diagnostics. `sysctl kern.unixnu_boot_android=1`, then reboot.
+extern int native_ufs_part_find(const char *name, uint32_t *lun, uint64_t *first, uint64_t *blocks) __attribute__((weak_import));
+extern int native_ufs_part_read(uint32_t lun, uint64_t lba, uint32_t blocks, void *dst) __attribute__((weak_import));
+extern int native_ufs_part_write(uint32_t lun, uint64_t lba, uint32_t blocks, const void *src) __attribute__((weak_import));
+
+#define BDE_SLOT_OFFSET    2048          // bootloader_control inside the 4096-byte misc block
+#define BDE_SLOT_HEADER    36            // slot_suffix[4], magic, version, slot_info[4]
+#define BDE_SLOT_MAGIC     0x42414342U   // BOOTLOADER_MAGIC: the bytes B, C, A, B in order
+#define BDE_SLOT_CRC       36
+#define BDE_SLOT_VERSION   1
+#define BDE_SLOT_MAX       15
+#define BDE_SLOT_TRIES     7
+#define BDE_SLOT_SUCCESS   0x80
+#define BDE_SLOT_BLOCK     4096
+
+static volatile int boot_slot_status = ENOENT;
+
+static uint32_t slotRead32(const uint8_t *at)
+{
+  return (uint32_t)at[0] | (uint32_t)at[1] << 8 | (uint32_t)at[2] << 16 | (uint32_t)at[3] << 24;
+}
+
+static void slotWrite32(uint8_t *at, uint32_t value)
+{
+  at[0] = (uint8_t)value; at[1] = (uint8_t)(value >> 8); at[2] = (uint8_t)(value >> 16); at[3] = (uint8_t)(value >> 24);
+}
+
+// zlib's crc32 (polynomial 0xedb88320), which the bootloader control block checks once its crc32_le field is zeroed.
+static uint32_t slotCrc32(const uint8_t *at, size_t bytes)
+{
+  uint32_t crc = 0xffffffffu;
+  for (size_t i = 0; i < bytes; ++i) {
+    crc ^= at[i];
+    for (unsigned bit = 0; bit < 8; ++bit) crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1)));
+  }
+  return ~crc;
+}
+
+// 1 = slot a, 2 = slot b: that slot becomes the bootloader's choice (maximum priority, fresh retries, marked successful) and every
+// other slot at maximum priority drops by one, as Android's slot marking does, so the suffix and the priorities agree.
+static int bootSlotActivate(int slot)
+{
+  if (!&native_ufs_part_find || !&native_ufs_part_read || !&native_ufs_part_write) return ENOTSUP;
+  uint32_t lun = 0;
+  uint64_t first = 0, blocks = 0;
+  if (!native_ufs_part_find("misc", &lun, &first, &blocks) || !blocks) return ENODEV;
+  uint8_t *block = IOMallocData(BDE_SLOT_BLOCK);
+  if (!block) return ENOMEM;
+  int error = 0;
+  if (!native_ufs_part_read(lun, first, 1, block)) {
+    error = EIO;
+  } else {
+    uint8_t *control = block + BDE_SLOT_OFFSET;
+    if (slotRead32(control + 4) != BDE_SLOT_MAGIC || control[8] != BDE_SLOT_VERSION) {
+      error = ENXIO;
+    } else {
+      control[0] = '_';
+      control[1] = slot == 1 ? 'a' : 'b';
+      control[2] = control[3] = 0;
+      for (unsigned i = 0; i < 4; ++i) {
+        uint8_t *info = control + 12 + 4 * i;
+        if ((int)i == slot - 1) {
+          // priority 15, tries_remaining 7, successful_boot 1; the flags byte keeps only verity_corrupted.
+          info[0] = BDE_SLOT_MAX | BDE_SLOT_TRIES << 4 | BDE_SLOT_SUCCESS;
+          info[1] &= 0x01;
+        } else if ((info[0] & 0x0f) >= BDE_SLOT_MAX) {
+          info[0] = (uint8_t)((info[0] & 0xf0) | (BDE_SLOT_MAX - 1));
+        }
+      }
+      slotWrite32(control + BDE_SLOT_CRC, 0);
+      slotWrite32(control + BDE_SLOT_CRC, slotCrc32(control, BDE_SLOT_HEADER));
+      if (!native_ufs_part_write(lun, first, 1, block)) error = EIO;
+    }
+  }
+  IOFreeData(block, BDE_SLOT_BLOCK);
+  return error;
+}
+
+static int unixnu_boot_android SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+  int value = boot_slot_status;
+  const int result = sysctl_handle_int(oidp, &value, 0, req);
+  if (result || !req->newptr) return result;
+  if (value != 1 && value != 2) return EINVAL;
+  const int error = bootSlotActivate(value);
+  boot_slot_status = error;
+  return error;
+}
+static const char d_boot_android[] BDE_DC = "Write the misc bootloader control block for slot 1 (a) or 2 (b)";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_boot_android, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED,
+            NULL, 0, unixnu_boot_android, "I", d_boot_android);
+
 // One frame of the touch thread (TouchProbe.cpp) as text: its counters, the fingers it tracks and the frame's difference from the
 // reference at every node (TouchDiagExport.h). The read asks for a snapshot and waits up to two seconds for the next frame; idle, the
 // controller sends one about every 1.5 s. Without one in that time the previous snapshot is returned with fresh=0, or ENOENT when
