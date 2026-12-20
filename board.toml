@@ -14,8 +14,10 @@
 
 
 ["userdata"]
-"first_lba" = 3094592
-"last_lba" = 64007162
+# The unixnu GPT partition of the sheng dual-boot layout: the macOS root image
+# and its persistent Data store live here (128 GiB), not in Android's userdata.
+"first_lba" = 95030016
+"last_lba" = 128584447
 "lba_bytes" = 4096
 
 
@@ -359,8 +361,9 @@ ramdisk_max_bytes = 199229440
 "data_seed_tool" = "scripts/make-macos-data-seed.py"
 "skip_setup" = true
 # The persistent Data store sits below the 1 GiB log reserve at the end of userdata and must clear the root image
-# (16.4 GiB with OS, SystemOS, App and their .vroot tables). 215 GiB overlapped it by 36 MiB; 210 GiB leaves 5 GiB.
-"data_gib" = 210
+# (16.4 GiB with OS, SystemOS, App and their .vroot tables). The dual-boot unixnu partition is 128 GiB, so 105 GiB
+# leaves about 5 GiB of slack after the root image and the log reserve.
+"data_gib" = 105
 # The owner apfs_boot_util for the read-only root container (launchd mount-phase-1/2), with apfs-boot-shim=1.
 "boot_shims" = true
 # Mode B Stock Dolby DAP + CS35L43 HALO DSP audio server plug-in in /Library/Audio/Plug-Ins/HAL (Library/ files of addon).

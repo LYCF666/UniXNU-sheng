@@ -146,9 +146,13 @@ jobs:
             UniXNU/out/feeds
             NativeMetal/target
             ${{ steps.refs.outputs.work_dir }}/tree/build/native-metal
-            ${{ steps.refs.outputs.work_dir }}/runtime/data.dbr
             device/drivers/Ath12kWifi/deps
             device/.cache/firmware
+
+      # The Data seed's size comes from board.toml data_gib, so it is never cached:
+      # a restored seed from another layout would silently fail to initialize on the device.
+      - name: Discard any cached Data seed
+        run: rm -f "${{ steps.refs.outputs.work_dir }}/runtime/data.dbr"
 
       - name: Install build tools
         run: |
@@ -298,7 +302,6 @@ jobs:
             UniXNU/out/feeds
             NativeMetal/target
             ${{ steps.refs.outputs.work_dir }}/tree/build/native-metal
-            ${{ steps.refs.outputs.work_dir }}/runtime/data.dbr
             device/drivers/Ath12kWifi/deps
             device/.cache/firmware
 
